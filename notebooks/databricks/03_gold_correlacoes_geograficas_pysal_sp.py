@@ -50,7 +50,7 @@ SEMENTE = 42
 ALFA = 0.05
 TABELA = "dengue_sus.silver.dengue_sidra_municipio_ano_sp"
 DESFECHOS = {
-    "notificacoes": "Notificações", "casos_graves": "Casos graves",
+    "casos_confirmados": "Confirmados", "casos_graves": "Casos graves",
     "obitos_dengue": "Óbitos por dengue",
 }
 SANEAMENTO = {"agua_pct": "Água", "esgoto_pct": "Esgoto", "lixo_pct": "Lixo"}
@@ -116,8 +116,7 @@ print({"fonte": TABELA, "malha": URL_MALHA,
 # MAGIC Moran bivariado relaciona **taxa local (x)** com **saneamento dos vizinhos (Wy)**;
 # MAGIC não equivale a Pearson nem é simétrico. KNN é direcionado e padronizado por linha.
 # MAGIC Valores constantes não são testados. Os pseudo-p-valores de permutação
-# MAGIC `p_sim` seguem a convenção do PySAL. No LISA, `alternative="directed"`
-# MAGIC explicita a hipótese direcional usada por padrão na versão fixada. Aplicamos Benjamini–Hochberg aos testes
+# MAGIC usam a distância absoluta à média das permutações em ambas as direções. Aplicamos Benjamini–Hochberg aos testes
 # MAGIC globais em conjunto e aos 645 testes locais de cada combinação ano/desfecho.
 # MAGIC Referências: [Moran BV](https://pysal.org/esda/stable/generated/esda.Moran_BV.html)
 # MAGIC e [Moran local](https://pysal.org/esda/stable/generated/esda.Moran_Local.html).
@@ -138,7 +137,8 @@ for ano in ANOS:
             globais.append({"ano": ano, "desfecho": desfecho,
                             "vizinhanca": variavel or "mesmo_desfecho",
                             "I": teste.I if valido else np.nan,
-                            "p_sim": teste.p_sim if valido else np.nan})
+                            "p_sim": ((1 + np.count_nonzero(np.abs(teste.sim - teste.sim.mean()) >= abs(teste.I - teste.sim.mean())))
+                                      / (PERMUTACOES + 1)) if valido else np.nan})
         local = painel[["municipio", "populacao", desfecho]].copy()
         local["ano"], local["desfecho"] = ano, desfecho
         local["taxa_100k"] = x
@@ -146,7 +146,7 @@ for ano in ANOS:
         local["cluster"] = "Sem variância"
         if np.ptp(x) > 0:
             teste = Moran_Local(x, pesos, permutations=PERMUTACOES, seed=SEMENTE,
-                                n_jobs=1, keep_simulations=False, alternative="directed")
+                                n_jobs=1, keep_simulations=False, alternative="folded")
             local["I_local"], local["p_sim"] = teste.Is, teste.p_sim
             local["p_fdr"] = multipletests(teste.p_sim, method="fdr_bh")[1]
             local["cluster"] = np.where(local.p_fdr <= ALFA,
@@ -160,7 +160,8 @@ globais.loc[validos, "p_fdr"] = multipletests(globais.loc[validos, "p_sim"], met
 locais = pd.concat(locais, ignore_index=True)
 display(globais)
 comparacao = globais.pivot(index=["desfecho", "vizinhanca"], columns="ano", values="I")
-comparacao["diferenca_descritiva"] = comparacao[2022] - comparacao[2010]
+comparaveis = comparacao.index.get_level_values("desfecho") != "casos_graves"
+comparacao.loc[comparaveis, "diferenca_descritiva"] = comparacao.loc[comparaveis, 2022] - comparacao.loc[comparaveis, 2010]
 display(comparacao.reset_index())
 
 # COMMAND ----------
@@ -173,9 +174,10 @@ display(comparacao.reset_index())
 
 # COMMAND ----------
 
-fig, eixos = plt.subplots(1, 3, figsize=(15, 5), sharey=True)
+desfechos_comparaveis = {k: v for k, v in DESFECHOS.items() if k != "casos_graves"}
+fig, eixos = plt.subplots(1, len(desfechos_comparaveis), figsize=(11, 5), sharey=True)
 rotulos = ["mesmo_desfecho", *SANEAMENTO]
-for eixo, (desfecho, titulo) in zip(eixos, DESFECHOS.items()):
+for eixo, (desfecho, titulo) in zip(eixos, desfechos_comparaveis.items()):
     for ano, marcador in zip(ANOS, ("o", "s")):
         fatia = globais[(globais.ano == ano) & (globais.desfecho == desfecho)].set_index("vizinhanca").reindex(rotulos)
         eixo.plot(range(4), fatia.I, marker=marcador, label=str(ano))
@@ -206,12 +208,15 @@ for desfecho, titulo in DESFECHOS.items():
         fatia = locais[(locais.ano == ano) & (locais.desfecho == desfecho)]
         mapa = malha.merge(fatia, on="codigo_municipio", validate="one_to_one")
         mapa.plot(color=mapa.cluster.map(cores), edgecolor="white", linewidth=0.15, ax=eixo)
-        eixo.set_title(f"{titulo} — {ano}")
+        eixo.set_title(f"{titulo} — {ano}" if desfecho != "casos_graves" else
+                       ("Complicações, FHD e choque — 2010" if ano == 2010 else "Alarme e dengue grave — 2022"))
         eixo.set_axis_off()
     fig.legend(handles=[Patch(facecolor=c, label=r) for r, c in cores.items()],
                loc="lower center", ncol=3)
     fig.tight_layout(rect=[0, 0.1, 1, 1])
     plt.show()
+    if desfecho == "casos_graves":
+        continue  # As categorias clínicas diferem entre os anos.
     transicoes = locais[locais.desfecho == desfecho].pivot(index="codigo_municipio", columns="ano", values="cluster")
     display(pd.crosstab(transicoes[2010], transicoes[2022]))
 

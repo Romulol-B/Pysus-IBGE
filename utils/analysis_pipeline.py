@@ -21,6 +21,11 @@ import polars as pl
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SINAN_DIR = PROJECT_ROOT / "data/raw/sinan"
 PROCESSED_DIR = PROJECT_ROOT / "data/processados"
+legacy_sinan = PROJECT_ROOT / "sinan"
+if not any(SINAN_DIR.glob("DENGBR*.parquet")) and any(legacy_sinan.glob("DENGBR*.parquet")):
+    SINAN_DIR = legacy_sinan
+    if not (PROCESSED_DIR / "ibge_populacao_municipio_ano.parquet").exists():
+        PROCESSED_DIR = legacy_sinan / "processados"
 SIDRA_API = "https://apisidra.ibge.gov.br/values"
 
 CENSUS_MUNICIPALITY_COUNTS = {2010: 5_565, 2022: 5_570}
@@ -311,6 +316,7 @@ def scan_sinan(source_dir: Path = SINAN_DIR, years: Iterable[int] | None = None)
                 # A chave analítica é sempre o município de residência. Os
                 # aliases sem sufixo são mantidos para compatibilidade com os
                 # notebooks existentes.
+                _raw_column(schema, "SG_UF").alias("uf_residencia_original"),
                 residence_code_raw.alias("codigo_municipio_original"),
                 residence_code.alias("codigo_municipio"),
                 residence_code_raw.alias("codigo_municipio_residencia_original"),
@@ -575,10 +581,14 @@ def _sidra_value(column: str = "Valor") -> pl.Expr:
     )
 
 
+def _nome_municipio(coluna: str) -> pl.Expr:
+    return pl.col(coluna).str.strip_chars().str.replace(r"\s*(?:\([A-Z]{2}\)|[-–]\s*[A-Z]{2})$", "")
+
+
 def _normalize_sidra(frame: pl.DataFrame) -> pl.DataFrame:
     return frame.with_columns(
         _normalize_municipality_code(pl.col("Município (Código)")).alias("codigo_municipio"),
-        pl.col("Município").str.replace(r"\s+\([A-Z]{2}\)$", "").alias("municipio"),
+        _nome_municipio("Município").alias("municipio"),
         pl.col("Ano").cast(pl.Int32, strict=False).alias("ano"),
         _sidra_value().alias("valor"),
     )
@@ -991,6 +1001,41 @@ def _build_population_contract(
     )
     _assert_unique(joined, keys, "contrato SINAN-população")
     return joined.with_columns(pl.lit("ano_fonte_sinan").alias("periodo_referencia")).sort(keys)
+
+
+def preparar_eda_sinan(uf: str | None = None) -> tuple[pl.LazyFrame, pl.DataFrame, pl.DataFrame]:
+    """Usa a mesma coorte para auditar, traçar perfis e calcular taxas municipais."""
+    raw = scan_sinan()
+    populacao = pl.read_parquet(PROCESSED_DIR / "ibge_populacao_municipio_ano.parquet")
+    arquivos = raw.select("ano_arquivo").unique().sort("ano_arquivo").collect()
+    anos = arquivos["ano_arquivo"].to_list()
+    if uf is not None:
+        raw = raw.filter(pl.col("codigo_municipio").str.starts_with(uf)
+                         | (pl.col("codigo_municipio").is_null() & (pl.col("uf_residencia_original") == uf)))
+        populacao = populacao.filter(pl.col("codigo_municipio").str.starts_with(uf))
+    catalogo = populacao.select("codigo_municipio").unique()
+    populacao = populacao.filter(pl.col("ano").is_in(anos)).with_columns(_nome_municipio("municipio").alias("municipio"))
+    # Usar a grade do próprio ano. Para anos sem denominador, o catálogo histórico
+    # identifica municípios e permite publicar somente contagens.
+    chaves = populacao.select("ano", "codigo_municipio")
+    sem_populacao = sorted(set(anos) - set(chaves["ano"]))
+    grade = pl.concat([chaves, pl.DataFrame({"ano": sem_populacao}, schema={"ano": chaves.schema["ano"]})
+                       .join(catalogo, how="cross")])
+    registros = raw.join(grade.lazy().rename({"ano": "ano_arquivo"}).with_columns(pl.lit(True).alias("incluido")),
+                         on=["ano_arquivo", "codigo_municipio"], how="left", validate="m:1")
+    qualidade = registros.group_by("ano_arquivo").agg(
+        pl.len().alias("linhas_no_recorte"), pl.col("incluido").count().alias("vinculadas"),
+        pl.col("incluido").is_null().sum().alias("sem_vinculo_municipal"),
+        (pl.col("incluido") & (pl.col("status_classificacao") == "descartado")).sum().alias("descartadas_vinculadas"),
+        (pl.col("incluido") & pl.col("data_notificacao").is_null()).sum().alias("vinculadas_sem_data"),
+    ).collect()
+    qualidade = arquivos.join(qualidade, on="ano_arquivo", how="left", validate="1:1").fill_null(0).sort("ano_arquivo")
+    incluidos = registros.filter(pl.col("incluido"))
+    contagens = incluidos.group_by("ano_arquivo", "codigo_municipio").agg(
+        pl.len().alias("notificacoes"), pl.col("caso_confirmado").sum().alias("casos_confirmados"),
+    ).rename({"ano_arquivo": "ano"}).collect()
+    painel = _build_population_contract(contagens, populacao, set(anos))
+    return incluidos, painel, qualidade
 
 
 def _build_sanitation_contract(

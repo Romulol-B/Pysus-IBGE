@@ -46,30 +46,41 @@ def _sinan_notebook(state=None):
         ("markdown", f"# EDA SINAN — {title}\n\nDados de anos encerrados, agregados por residência. Execute primeiro `python -m utils.deng_download` e `python -m utils.analysis_pipeline`. As saídas anteriores foram invalidadas após correção da classificação histórica. `DENGUE` não é diagnóstico final: usamos `CON_CLASSI` (até 2006) e `CLASSI_FIN` (demais anos)."),
         ("code", BOOTSTRAP + '''
 import plotly.express as px
-from utils.analysis_pipeline import PROCESSED_DIR, build_sinan_outputs, scan_sinan
-outputs = build_sinan_outputs(allow_undated=True)
-panel = pl.read_parquet(PROCESSED_DIR / "sinan_populacao_municipio_ano.parquet")
-raw = scan_sinan()
-''' + ('''\npanel = panel.filter(pl.col("codigo_municipio").str.starts_with("35"))
-raw = raw.filter(pl.col("codigo_municipio").str.starts_with("35"))
-''' if state else "")),
-        ("markdown", "## Qualidade e universo\n\nNotificações não são necessariamente casos confirmados. Sem fonte anual não se infere zero. Municípios sem notificação recebem zero somente em anos com fonte presente. Registros sem residência válida ficam na auditoria; não são distribuídos entre municípios."),
-        ("code", '''
-display(outputs["qualidade"])
+from utils.analysis_pipeline import preparar_eda_sinan
+''' + f"raw, panel, qualidade = preparar_eda_sinan(uf={state!r})"),
+        ('markdown', '## Qualidade e universo\n\nA auditoria mostra, por ano-fonte, os registros do recorte, os vinculados à grade municipal e os excluídos. Perfis, rankings e totais anuais usam os mesmos registros vinculados. Nos anos sem população, o catálogo histórico permite contagens. A presença de descartados varia entre arquivos. A série de confirmados usa a classificação final do período.'),
+        ('code', '''
+display(qualidade)
 annual = panel.group_by("ano").agg(pl.col("notificacoes").sum(), pl.col("casos_confirmados").sum()).sort("ano")
 display(annual)
-px.line(annual.to_pandas(), x="ano", y=["notificacoes", "casos_confirmados"], markers=True).show()
+px.line(annual.to_pandas(), x="ano", y="casos_confirmados", markers=True, title="Confirmados pela classificação final por ano-fonte").show()
 '''),
-        ("markdown", "## Sazonalidade\n\nGrade completa de dias dos anos-fonte, incluindo dias sem notificação registrada. A média mensal abaixo é por dia de calendário; a soma mensal é publicada separadamente."),
-        ("code", '''
+        ('markdown', '## Sazonalidade\n\nO calendário diário abrange os anos com arquivo SINAN. A tabela separa registros e confirmados. Os gráficos temporais usam confirmados pela classificação final, agregados pela data efetiva da notificação.'),
+        ('code', '''
+undated_count = raw.filter(pl.col("data_notificacao").is_null() & pl.col("codigo_municipio").is_not_null()).select(pl.len()).collect().item()
+print("Datas desconhecidas: mantidas no ano-fonte e excluídas dos gráficos de calendário:", undated_count)
 from datetime import date
-years = outputs["qualidade"]["ano_arquivo"].to_list()
+years = qualidade["ano_arquivo"].to_list()
 calendar = pl.concat([pl.DataFrame({"Dia": pl.date_range(date(y, 1, 1), date(y, 12, 31), eager=True)}) for y in years])
-daily = raw.filter(pl.col("codigo_municipio").is_not_null()).group_by("data_notificacao").agg(pl.len().alias("notificacoes")).rename({"data_notificacao":"Dia"}).collect()
-daily = calendar.join(daily, on="Dia", how="left", validate="1:1").with_columns(pl.col("notificacoes").fill_null(0)).sort("Dia")
-monthly = daily.with_columns(pl.col("Dia").dt.year().alias("ano"), pl.col("Dia").dt.month().alias("mes")).group_by("ano", "mes").agg(pl.col("notificacoes").sum().alias("notificacoes_mes"), pl.col("notificacoes").mean().alias("media_por_dia_calendario")).sort("ano", "mes")
+contagens = raw.group_by("data_notificacao").agg(
+    pl.len().alias("notificacoes"), pl.col("caso_confirmado").sum().alias("confirmados")
+).rename({"data_notificacao": "Dia"}).collect()
+daily = calendar.join(contagens, on="Dia", how="left", validate="1:1").with_columns(
+    pl.col("notificacoes", "confirmados").fill_null(0)
+).sort("Dia")
+monthly = daily.group_by(pl.col("Dia").dt.year().alias("ano"), pl.col("Dia").dt.month().alias("mes")).agg(
+    pl.col("notificacoes").sum().alias("notificacoes_mes"),
+    pl.col("confirmados").sum().alias("confirmados_mes"),
+    pl.col("confirmados").mean().alias("confirmados_por_dia")
+).sort("ano", "mes")
 display(monthly)
-px.line(monthly.to_pandas(), x="mes", y="media_por_dia_calendario", color="ano").show()
+
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+df_diario = daily.rename({"confirmados": "Confirmados"}).to_pandas()
+df_diario["Dia"] = pd.to_datetime(df_diario["Dia"])
+df_sazonalidade = monthly.rename({"ano": "Ano", "mes": "Mês", "confirmados_por_dia": "Confirmados"}).to_pandas()
 '''),
         ("markdown", "## Classificação, raça/cor, sexo e evolução das notificações"),
         ("code", '''
@@ -180,8 +191,10 @@ def _climate_notebook():
         ("markdown", "# Dengue e clima — exploração UF × dia, 2010\n\nBase reproduzível gerada neste repositório. Desfecho: notificações por residência e data de notificação. Meteorologia: dia UTC, com cobertura por variável; não se assume alinhamento exato com o dia administrativo local. Não se compara a magnitude dessas correlações com correlações anuais de saneamento."),
         ("code", BOOTSTRAP + '''
 import plotly.express as px
-from utils.climate_integration import build_daily_uf, within_uf_correlations
+from utils.climate_integration import build_daily_uf, dias_comuns, within_uf_correlations
+from utils.analysis_pipeline import PROCESSED_DIR
 df = build_daily_uf(PROJECT_ROOT / "data/INMET_dataset_agregado.parquet", year=2010)
+display(pl.read_csv(PROCESSED_DIR / "auditoria_clima_sinan_2010.csv"))
 display(df.head(20))
 '''),
         ("code", '''
@@ -197,9 +210,13 @@ display(df.select("UF", "DATA", "n_estacoes_presentes", "n_estacoes_validas_temp
 '''),
         ("markdown", "## Comparação anual de notificações por residente\n\nPopulação do mesmo ano, somada por UF. Não se usa número de domicílios como denominador de incidência residente. A investigação municipal de saneamento permanece no notebook SINAN–SIDRA, com universo e escala próprios."),
         ("code", '''
-from utils.analysis_pipeline import PROCESSED_DIR
-annual = pl.read_parquet(PROCESSED_DIR / "sinan_populacao_municipio_ano.parquet").filter((pl.col("ano") == 2010) & pl.col("correspondencia_populacao"))
-rates = annual.with_columns(pl.col("codigo_municipio").str.slice(0, 2).alias("UF_codigo")).group_by("UF_codigo").agg(pl.col("notificacoes").sum(), pl.col("casos_confirmados").sum(), pl.col("populacao").sum()).with_columns((pl.col("notificacoes") / pl.col("populacao") * 100_000).alias("notificacoes_por_100k_residentes"))
+from utils.aggregate_sources import UF_CODES
+pop = pl.read_parquet(PROCESSED_DIR / "ibge_populacao_municipio_ano.parquet").filter(pl.col("ano") == 2010)
+pop = pop.with_columns(pl.col("codigo_municipio").str.slice(0, 2).alias("UF_codigo")).group_by("UF_codigo").agg(pl.col("populacao").sum())
+totais = df.group_by("UF").agg(pl.col("notificacoes_dengue").sum().alias("notificacoes"), pl.col("casos_confirmados").sum())
+rates = (pop.with_columns(pl.col("UF_codigo").replace_strict(UF_CODES).alias("UF"))
+         .join(totais, on="UF", validate="1:1")
+         .with_columns((100_000 * pl.col("notificacoes") / pl.col("populacao")).alias("notificacoes_por_100k_residentes")))
 display(rates)
 '''),
     ]

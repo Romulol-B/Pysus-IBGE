@@ -7,24 +7,7 @@ rótulos continuam usando os conceitos corrigidos. Cada gráfico tem sua célula
 
 def sinan_visualizations(content, state=None):
     content = list(content)
-    seasonal = content[5][1]
-    seasonal = seasonal[:seasonal.index('px.line(monthly')]
-    if 'undated_count =' not in seasonal:
-        seasonal = '''undated_count = raw.filter(pl.col("data_notificacao").is_null()).select(pl.len()).collect().item()
-print("Datas desconhecidas: mantidas no ano-fonte, excluídas dos gráficos de calendário:", undated_count)
-''' + seasonal
-    # Inclui também as datas adjacentes aos anos-fonte, sem perder notificações.
-    seasonal = seasonal.replace('daily = calendar.join(daily,', 'daily = calendar.join(daily.filter(pl.col("Dia").is_not_null()),').replace('how="left", validate="1:1"', 'how="full", coalesce=True, validate="1:1"')
-    seasonal = seasonal.replace('display(monthly)', 'monthly = monthly.filter(pl.col("ano").is_in(years))\ndisplay(monthly)')
-    seasonal += '''
-import pandas as pd
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-df_notificacoes = daily.rename({"notificacoes": "Notificações"}).to_pandas()
-df_notificacoes["Dia"] = pd.to_datetime(df_notificacoes["Dia"])
-df_sazonalidade = monthly.rename({"ano": "Ano", "mes": "Mês", "media_por_dia_calendario": "Notificações"}).to_pandas()
-'''
-    charts = [("code", seasonal), *SINAN_TIME_CHARTS]
+    charts = [content[5], *SINAN_TIME_CHARTS]
     categories = []
     for column, label in [("status_classificacao", "Classificação final"), ("sexo", "Sexo"), ("raca", "Raça/cor"), ("evolucao", "Evolução")]:
         categories.append(("code", f'''
@@ -45,8 +28,7 @@ fig.show()
     if state is None:
         spatial.append(("code", SINAN_STATE_CHART))
     spatial.extend(SINAN_MAP_CHARTS)
-    seasonal_note = content[4][1] + "\n\nO gráfico diário conserva datas adjacentes aos anos-fonte. A comparação mensal se limita aos anos-fonte presentes; anos adjacentes apenas parcialmente observados não entram nessa comparação. Datas ilegíveis não entram em nenhum gráfico de calendário."
-    return content[:4] + [("markdown", seasonal_note)] + charts + [content[6]] + categories + [content[8], ("code", annual)] + spatial + [content[10]]
+    return content[:5] + charts + [content[6]] + categories + [content[8], ("code", annual)] + spatial + [content[10]]
 
 
 def integration_visualizations(content):
@@ -69,8 +51,13 @@ SINAN_MAP_DATA = '''
 import geopandas as gpd
 from utils.spatial_analysis import ensure_boundary_cache, _municipality_code_column, _normalize_municipality_codes
 
+from utils.aggregate_sources import UF_CODES
+rotulo_municipio = pl.concat_str(
+    [pl.col("municipio"), pl.col("codigo_municipio").str.slice(0, 2).replace_strict(UF_CODES)], separator=" - "
+)
+municipios_rotulados = municipal.with_columns(rotulo_municipio.alias("municipio"))
 cumulative = panel.group_by("codigo_municipio").agg(pl.col("notificacoes").sum())
-names = panel.filter(pl.col("municipio").is_not_null()).sort("ano").unique("codigo_municipio", keep="last").select("codigo_municipio", "municipio")
+names = panel.filter(pl.col("municipio").is_not_null()).sort("ano").unique("codigo_municipio", keep="last").select("codigo_municipio", rotulo_municipio.alias("municipio"))
 cumulative = cumulative.join(names, on="codigo_municipio", how="left", validate="1:1").with_columns(pl.col("municipio").fill_null(pl.col("codigo_municipio")))
 period = f"{panel['ano'].min()}–{panel['ano'].max()} (anos-fonte disponíveis)"
 boundaries = gpd.read_file(ensure_boundary_cache())
@@ -80,11 +67,10 @@ locations = pl.DataFrame({"codigo_municipio": boundaries["codigo_municipio"].tol
 display(cumulative.join(locations.select("codigo_municipio"), on="codigo_municipio", how="anti"))
 display(municipal.join(locations.select("codigo_municipio"), on="codigo_municipio", how="anti"))
 df_municipio = cumulative.join(locations, on="codigo_municipio", how="inner", validate="1:1").rename({"notificacoes": "Notificações", "municipio": "name"}).to_pandas()
-df_municipio_relativo = municipal.join(locations, on="codigo_municipio", how="inner", validate="1:1").rename({"notificacoes": "Notificações", "populacao": "POPULACAO", "municipio": "name", "taxa_confirmados_100k": "taxa_100k"}).to_pandas()
+df_municipio_relativo = municipios_rotulados.join(locations, on="codigo_municipio", how="inner", validate="1:1").rename({"notificacoes": "Notificações", "populacao": "POPULACAO", "municipio": "name", "taxa_confirmados_100k": "taxa_100k"}).to_pandas()
 '''
 
 SINAN_STATE_CHART = '''
-UF_CODES = {"11":"RO", "12":"AC", "13":"AM", "14":"RR", "15":"PA", "16":"AP", "17":"TO", "21":"MA", "22":"PI", "23":"CE", "24":"RN", "25":"PB", "26":"PE", "27":"AL", "28":"SE", "29":"BA", "31":"MG", "32":"ES", "33":"RJ", "35":"SP", "41":"PR", "42":"SC", "43":"RS", "50":"MS", "51":"MT", "52":"GO", "53":"DF"}
 df_estado = cumulative.with_columns(pl.col("codigo_municipio").str.slice(0, 2).replace_strict(UF_CODES, default=None).alias("Estado")).group_by("Estado").agg(pl.col("notificacoes").sum().alias("Notificações")).to_pandas()
 display(df_estado[df_estado["Estado"].isna()])
 df_estado = df_estado.dropna(subset=["Estado"])
@@ -101,13 +87,13 @@ fig.show()
 # As listas abaixo preservam cores, disposição, marcadores e dimensões dos
 # gráficos originais. Não incluem saídas antigas como se fossem recalculadas.
 SINAN_TIME_CHARTS = [
-    ("code", r'''
-media = df_notificacoes['Notificações'].mean()
+    ("code", '''
+media = df_diario['Confirmados'].mean()
 
 fig = px.line(
-    df_notificacoes,
+    df_diario.set_index('Dia').asfreq('D').reset_index(),
     x='Dia',
-    y='Notificações'
+    y='Confirmados', title='Confirmados por dia de notificação'
 )
 
 fig.add_hline(
@@ -121,16 +107,16 @@ fig.update_traces(line=dict(width=1))
 
 fig.show()
 '''),
-    ("code", r'''
+    ("code", '''
 fig = px.line(
     df_sazonalidade,
     x="Mês",
-    y="Notificações",
+    y="Confirmados",
     color="Ano",
     markers=True,
     labels={
         "Mês": "Mês",
-        "Notificações": "Notificações",
+        "Confirmados": "Confirmados",
         "Ano": "Ano"
     },
     title="Sazonalidade por ano — média por dia de calendário"
@@ -150,17 +136,17 @@ fig.update_layout(
 
 fig.show()
 '''),
-    ("code", r'''
+    ("code", '''
 from plotly.subplots import make_subplots
 
 # Criar ano e mês
-df_notificacoes["Ano"] = df_notificacoes["Dia"].dt.year
-df_notificacoes["Mês"] = df_notificacoes["Dia"].dt.month
+df_diario["Ano"] = df_diario["Dia"].dt.year
+df_diario["Mês"] = df_diario["Dia"].dt.month
 
-# Soma das notificações de cada mês de cada ano
+# Soma dos casos confirmados de cada mês de cada ano
 df_mensal = (
-    df_notificacoes
-    .groupby(["Ano", "Mês"])["Notificações"]
+    df_diario
+    .groupby(["Ano", "Mês"])["Confirmados"]
     .sum()
     .reset_index()
 )
@@ -184,13 +170,13 @@ for mes in range(1, 13):
     dados = df_mensal[df_mensal["Mês"] == mes]
 
     # Média histórica daquele mês
-    media = dados["Notificações"].mean()
+    media = dados["Confirmados"].mean()
 
     linha = go.Scatter(
         x=dados["Ano"],
-        y=dados["Notificações"],
+        y=dados["Confirmados"],
         mode="lines+markers",
-        name="Notificações",
+        name="Confirmados",
         showlegend=False
     )
 
@@ -219,7 +205,7 @@ for mes in range(1, 13):
     )
 
 fig.update_layout(
-    title="Tendência das notificações por mês ao longo dos anos",
+    title="Tendência dos casos confirmados por mês ao longo dos anos",
     height=900,
     width=1200
 )
@@ -227,6 +213,7 @@ fig.update_layout(
 fig.show()
 '''),
 ]
+
 SINAN_MAP_CHARTS = [
     ("code", r'''
 fig = px.scatter_map(
@@ -300,7 +287,7 @@ fig.update_traces(textposition='outside')
 fig.show()
 '''),
     ("code", r'''
-top_mun_relativo = municipal.rename({'taxa_confirmados_100k':'taxa_100k', 'municipio':'name'}).to_pandas().sort_values(
+top_mun_relativo = municipios_rotulados.rename({'taxa_confirmados_100k':'taxa_100k', 'municipio':'name'}).to_pandas().sort_values(
     'taxa_100k',
     ascending=False
 ).head(10)
@@ -310,7 +297,7 @@ fig = px.bar(
     x='taxa_100k',
     y='name',
     orientation='h',
-    text=top_mun_relativo['taxa_100k'].round(2),
+    text='taxa_100k',
     title=f"Top 10 por confirmados por 100 mil residentes — ano-fonte {YEAR}",
     labels={
         'taxa_100k': 'Confirmados por 100 mil residentes',
@@ -319,7 +306,7 @@ fig = px.bar(
     color='taxa_100k'
 )
 
-fig.update_traces(textposition='outside')
+fig.update_traces(textposition='outside', texttemplate='%{x:.2f}')
 
 fig.show()
 '''),
@@ -610,7 +597,7 @@ plt.show()
 pares = [("temp_media_c", "Temperatura média (°C)"),
          ("precip_media_mm", "Chuva diária por estação (mm)"),
          ("umidade_media_pct", "Umidade relativa média (%)")]
-common = df.filter(pl.col("UF") == "AC").drop_nulls(["temp_media_c", "precip_media_mm", "umidade_media_pct", "notificacoes_dengue"])
+common = dias_comuns(df.filter(pl.col("UF") == "AC"))
 y = common["notificacoes_dengue"].to_numpy()
 def corr(frame, a, b):
     return frame.select(pl.corr(a, b)).item() if frame.height >= 30 and frame[a].std() and frame[b].std() else None
@@ -619,7 +606,7 @@ for ax, (col, lab) in zip(axs, pares):
     ax.scatter(common[col].to_numpy(), y, s=6, alpha=0.12, color=AZUL)
     r_value = corr(common, col, 'notificacoes_dengue')
     r_label = f"{r_value:+.2f}" if r_value is not None else "indisponível"
-    ax.set_title(f"{lab}\nr = {r_label}", fontsize=12)
+    ax.set_title(f"{lab}\nr = {r_label} · n = {common.height}", fontsize=12)
     ax.set_xlabel(lab)
 axs[0].set_ylabel("notificações / dia (AC)")
 plt.tight_layout()

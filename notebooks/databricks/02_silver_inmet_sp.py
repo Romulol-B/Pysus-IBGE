@@ -122,6 +122,10 @@ mensal = (
          F.count("umidade_media_pct").alias("dias_umidade"),
          F.count("precip_media_estacoes_mm").alias("dias_precip"),
          F.avg("n_estacoes_presentes").alias("estacoes_medias_presentes"),
+         *[expr for v in ("temp", "umidade", "precip") for expr in (
+             F.avg(f"n_estacoes_{v}").alias(f"estacoes_medias_{v}"),
+             F.min(f"n_estacoes_{v}").alias(f"estacoes_minimas_{v}"),
+         )],
          F.avg("temp_media_c").alias("temp_bruta_c"),
          F.avg("umidade_media_pct").alias("umidade_bruta_pct"),
          F.sum("precip_media_estacoes_mm").alias("precip_bruta_mm"))

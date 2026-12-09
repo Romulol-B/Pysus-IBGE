@@ -30,7 +30,7 @@ if len(municipal) != 1290 or len(mensal) != 24:
 if municipal.duplicated(["ano", "codigo_municipio"]).any() or mensal.duplicated(["ano", "mes"]).any():
     raise ValueError("Chave duplicada em um painel")
 
-DESFECHOS = ("notificacoes", "taxa_notificacoes_100k")
+DESFECHOS = ("casos_confirmados", "taxa_casos_confirmados_100k")
 
 def correlacoes(quadro, variaveis, analise, defasagem=0):
     resultados = []
@@ -78,12 +78,12 @@ for linha, ano in enumerate((2010, 2022)):
     dados_ano = municipal[municipal["ano"] == ano]
     for coluna, (variavel, rotulo) in enumerate(rotulos.items()):
         eixo = eixos[linha, coluna]
-        eixo.scatter(dados_ano[variavel], dados_ano["taxa_notificacoes_100k"], s=12, alpha=0.35)
+        eixo.scatter(dados_ano[variavel], dados_ano["taxa_casos_confirmados_100k"], s=12, alpha=0.35)
         eixo.set_title(f"{ano}: {rotulo}")
         eixo.set_xlabel(rotulo)
         if coluna == 0:
-            eixo.set_ylabel("Notificações por 100 mil")
-fig.suptitle("Saneamento e taxa de notificações — municípios de SP")
+            eixo.set_ylabel("Confirmados por 100 mil")
+fig.suptitle("Saneamento e taxa de casos confirmados — municípios de SP")
 fig.tight_layout()
 plt.show()
 
@@ -101,16 +101,16 @@ plt.show()
 fig, eixos = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
 for ano in (2010, 2022):
     dados_ano = mensal[mensal["ano"] == ano].sort_values("mes")
-    eixos[0].plot(dados_ano["mes"], dados_ano["notificacoes"], marker="o", label=str(ano))
+    eixos[0].plot(dados_ano["mes"], dados_ano["casos_confirmados"], marker="o", label=str(ano))
     eixos[1].plot(dados_ano["mes"], dados_ano["precip_media_estacoes_mm"], marker="o", label=str(ano))
-eixos[0].set_ylabel("Notificações")
+eixos[0].set_ylabel("Confirmados")
 eixos[1].set_ylabel("Chuva mensal (mm)")
 eixos[1].set_xlabel("Mês")
 eixos[1].set_xticks(range(1, 13))
 for eixo in eixos:
     eixo.legend(title="Ano")
     eixo.grid(alpha=0.25)
-fig.suptitle("Notificações e chuva em SP — meses de 2010 e 2022")
+fig.suptitle("Confirmados e chuva em SP — meses de 2010 e 2022")
 fig.tight_layout()
 plt.show()
 

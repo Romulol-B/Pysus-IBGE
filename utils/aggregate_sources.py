@@ -102,19 +102,23 @@ def _validate_sanitation(frame: pl.DataFrame, year: int) -> None:
         raise ValueError("SIDRA estadual: percentual ausente ou fora de 0–100.")
 
 
-def aggregate_sinan_monthly(raw: pl.LazyFrame, population: pl.DataFrame, year: int) -> dict[str, pl.DataFrame]:
-    """Agrega pela data efetiva e residência oficial, com exclusões identificadas."""
-    _assert_unique(population, ["codigo_municipio"], "população do ano")
-    if population.filter(pl.col("populacao").is_null() | (pl.col("populacao") <= 0)).height:
-        raise ValueError("População ausente ou não positiva.")
+def classificar_residencia_calendario(raw: pl.LazyFrame, population: pl.DataFrame, year: int) -> pl.LazyFrame:
     official = population.select("codigo_municipio").lazy().with_columns(pl.lit(True).alias("residencia_oficial"))
-    classified = raw.join(official, on="codigo_municipio", how="left", validate="m:1").with_columns(
+    return raw.join(official, on="codigo_municipio", how="left", validate="m:1").with_columns(
         pl.when(pl.col("data_notificacao").is_null()).then(pl.lit("sem_data_calendario"))
         .when(pl.col("data_notificacao").dt.year() != year).then(pl.lit("fora_ano_calendario"))
         .when(pl.col("codigo_municipio").is_null()).then(pl.lit("residencia_invalida"))
         .when(pl.col("residencia_oficial").is_null()).then(pl.lit("residencia_sem_ibge"))
         .otherwise(pl.lit("incluido")).alias("situacao"),
     )
+
+
+def aggregate_sinan_monthly(raw: pl.LazyFrame, population: pl.DataFrame, year: int) -> dict[str, pl.DataFrame]:
+    """Agrega pela data efetiva e residência oficial, com exclusões identificadas."""
+    _assert_unique(population, ["codigo_municipio"], "população do ano")
+    if population.filter(pl.col("populacao").is_null() | (pl.col("populacao") <= 0)).height:
+        raise ValueError("População ausente ou não positiva.")
+    classified = classificar_residencia_calendario(raw, population, year)
     audit = classified.group_by("arquivo", "ano_arquivo", "situacao").agg(
         pl.len().alias("notificacoes"), pl.col("caso_confirmado").sum().alias("casos_confirmados"),
     ).sort("ano_arquivo", "situacao").collect(engine="streaming")

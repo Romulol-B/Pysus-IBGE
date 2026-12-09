@@ -10,6 +10,7 @@ from utils.aggregate_sources import (
     SANITATION, UF_CODES, aggregate_sinan_monthly, aggregate_weather_monthly,
     build_aggregations, export_aggregations, summarize_annual,
 )
+from utils.climate_integration import CLIMA, dias_comuns, within_uf_correlations
 
 
 class AggregationsTest(unittest.TestCase):
@@ -77,6 +78,18 @@ class AggregationsTest(unittest.TestCase):
         self.assertEqual(january["dias_calendario"], 31)
         self.assertIsNone(january["temperatura_media_c"])
         self.assertIsNone(january["chuva_acumulada_mm"])
+
+    def test_climate_scatter_and_correlations_share_observation_dates(self):
+        daily = self.daily().with_columns(
+            pl.col("DATA").dt.day().alias("notificacoes_dengue"),
+            *[pl.col("fixo_" + column).alias(column) for column in CLIMA],
+        ).with_columns(
+            pl.when(pl.col("DATA").dt.day() != 3).then(pl.col("temp_media_c")).alias("temp_media_c"),
+            pl.when(pl.col("DATA").dt.day() != 7).then(pl.col("fixo_precip_media_mm")).alias("fixo_precip_media_mm"),
+        )
+        common = dias_comuns(daily)
+        self.assertEqual(set(common["DATA"].dt.day()), set(range(1, 32)) - {3, 7})
+        self.assertEqual(within_uf_correlations(daily, 0)["dias_completos_comuns"].to_list(), [29, 29])
 
     def test_complete_rain_and_real_dry_days_are_preserved(self):
         monthly = aggregate_weather_monthly(self.daily(), 2010)

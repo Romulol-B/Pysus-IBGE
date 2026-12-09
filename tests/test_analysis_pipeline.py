@@ -15,6 +15,7 @@ from utils.analysis_pipeline import (
     _validate_percentage_groups,
     build_sinan_outputs,
     fetch_population,
+    preparar_eda_sinan,
     scan_sinan,
 )
 
@@ -52,6 +53,24 @@ class SinanHarmonizationTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
+
+    def test_state_eda_reconciles_profiles_audit_and_panel(self) -> None:
+        raw = scan_sinan(self.source).with_columns(pl.lit("35").alias("uf_residencia_original"))
+        population = pl.DataFrame({
+            "ano": [2000, 2000], "codigo_municipio": ["355030", "330455"],
+            "municipio": ["São Paulo - SP", "Rio de Janeiro (RJ)"], "populacao": [1000, 800],
+        })
+        self.output.mkdir()
+        population.write_parquet(self.output / "ibge_populacao_municipio_ano.parquet")
+        with patch("utils.analysis_pipeline.scan_sinan", return_value=raw), patch(
+            "utils.analysis_pipeline.PROCESSED_DIR", self.output
+        ):
+            profiles, panel, audit = preparar_eda_sinan("35")
+        self.assertEqual(audit["linhas_no_recorte"].to_list(), [1, 2])
+        self.assertEqual(audit["sem_vinculo_municipal"].to_list(), [0, 1])
+        self.assertEqual(profiles.select(pl.len()).collect().item(), panel["notificacoes"].sum())
+        self.assertEqual(panel["municipio"].to_list(), ["São Paulo", "São Paulo"])
+        self.assertEqual(panel["taxa_confirmados_100k"].to_list(), [0.0, None])
 
     def test_municipality_codes_are_normalized_without_inventing_values(self) -> None:
         frame = pl.DataFrame(

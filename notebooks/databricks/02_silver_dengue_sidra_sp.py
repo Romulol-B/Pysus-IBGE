@@ -70,7 +70,7 @@ painel = (
                 + F.col("c2010_pct_lixo_cacamba_servico_limpeza"))
                 .otherwise(F.col("c2022_pct_lixo_coletado_domicilio")
                 + F.col("c2022_pct_lixo_cacamba")))
-    .select(*chave, "municipio", "populacao", *DESCONHECIDOS,
+    .select(*chave, "municipio", "populacao", *DESCONHECIDOS, "confirmados_com_evolucao_conhecida",
             "tem_notificacao_registrada", "situacao_registro_sinan",
             *[coluna for desfecho in DESFECHOS for coluna in (desfecho, f"taxa_{desfecho}_100k")],
             "agua_pct", "esgoto_pct", "lixo_pct")

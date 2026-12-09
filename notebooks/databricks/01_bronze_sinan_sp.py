@@ -5,8 +5,7 @@
 # ///
 # MAGIC %md
 # MAGIC # SINAN — Bronze de residentes em SP
-# MAGIC Execute depois de `00_landing_validar_sinan`, com `DENGBR10.parquet` e
-# MAGIC `DENGBR22.parquet` na Landing. Cada ano é publicado separadamente para
+# MAGIC Execute depois de `00_landing_validar_sinan`, com os arquivos de 2009–2011 e 2021–2023 na Landing. Cada ano é publicado separadamente para
 # MAGIC preservar o esquema original, inclusive diferenças entre arquivos.
 
 # COMMAND ----------
@@ -30,7 +29,7 @@ SCHEMA = "dengue_sus.bronze"
 manifesto = Path(PASTA) / "manifesto_download.json"
 registros = {r["ano"]: r for r in json.loads(manifesto.read_text())} if manifesto.exists() else {}
 fontes = {}
-for ano in ANOS:
+for ano in ANOS_FONTE:
     caminho = f"{PASTA}/DENGBR{ano % 100:02d}.parquet"
     if not any(item.name.rstrip("/") == caminho.rsplit("/", 1)[-1] for item in dbutils.fs.ls(PASTA)):
         raise FileNotFoundError(caminho)
@@ -51,7 +50,7 @@ for ano in ANOS:
     if not recorte.head(1):
         raise ValueError(f"{caminho}: sem residentes de SP")
     fontes[ano] = recorte
-if len({r["origem"] for ano, r in registros.items() if ano in ANOS}) > 1:
+if len({r["origem"] for ano, r in registros.items() if ano in ANOS_FONTE}) > 1:
     raise ValueError("Os anos SINAN pertencem a coortes distintas")
 
 # COMMAND ----------

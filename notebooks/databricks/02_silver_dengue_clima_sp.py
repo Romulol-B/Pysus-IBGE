@@ -18,9 +18,7 @@ from pyspark.sql import functions as F
 
 SILVER = "dengue_sus.silver"
 clima = ler_tabela(f"{SILVER}.inmet_sp_mes")
-sinan = ler_tabela(f"{SILVER}.sinan_sp_mes").filter(
-    F.col("ano_calendario_notificacao") == F.col("ano")
-).drop("ano_calendario_notificacao")
+sinan = mensal_por_calendario(ler_tabela(f"{SILVER}.sinan_sp_mes"))
 populacao = ler_tabela(f"{SILVER}.sidra_populacao_sp").filter(F.col("ano").isin(*ANOS))
 exigir_chave(populacao, ["ano", "codigo_municipio"], "População")
 exigir_anos(populacao, "População", 645)
@@ -41,10 +39,11 @@ painel = (
 for desfecho in DESFECHOS:
     painel = painel.withColumn(f"taxa_{desfecho}_100k", F.col(desfecho) * 100000.0 / F.col("populacao"))
 painel = (
-    painel.select("ano", "mes", "populacao", *DESCONHECIDOS,
+    painel.select("ano", "mes", "populacao", *DESCONHECIDOS, "confirmados_com_evolucao_conhecida",
             *[coluna for desfecho in DESFECHOS for coluna in (desfecho, f"taxa_{desfecho}_100k")],
             "precip_media_estacoes_mm", "temp_media_c", "umidade_media_pct",
-            "dias_precip", "dias_temp", "dias_umidade", "dias_mes", "estacoes_medias_presentes")
+            "dias_precip", "dias_temp", "dias_umidade", "dias_mes", "estacoes_medias_presentes",
+            *[f"estacoes_{resumo}_{v}" for v in ("temp", "umidade", "precip") for resumo in ("medias", "minimas")])
 )
 if painel.count() != 24:
     raise ValueError("O join climático alterou os 24 meses esperados")

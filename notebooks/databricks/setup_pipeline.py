@@ -17,9 +17,10 @@ from uuid import uuid4
 from pyspark.sql import functions as F
 
 ANOS = (2010, 2022)
+ANOS_FONTE = sorted({ano + deslocamento for ano in ANOS for deslocamento in (-1, 0, 1)})
 DESFECHOS = ("notificacoes", "casos_confirmados", "casos_graves", "obitos_dengue")
 DESCONHECIDOS = tuple(f"{nome}_desconhecidos" for nome in DESFECHOS[1:])
-CONTAGENS = (*DESFECHOS, *DESCONHECIDOS)
+CONTAGENS = (*DESFECHOS, *DESCONHECIDOS, "confirmados_com_evolucao_conhecida")
 VERSOES, FONTES_EXECUCAO = {}, {}
 
 
@@ -93,9 +94,17 @@ def exigir_anos(quadro, origem, linhas=None):
         raise ValueError(f"{origem}: anos/contagens incompletos: {contagens}")
 
 
+def mensal_por_calendario(mensal):
+    return (mensal.filter(F.col("ano_calendario_notificacao").isin(*ANOS))
+            .groupBy(F.col("ano_calendario_notificacao").alias("ano"), "mes")
+            .agg(*[F.sum(c).alias(c) for c in CONTAGENS]))
+
+
 def validar_contagens(quadro):
     invalidas = [f"{c} IS NULL OR {c} < 0" for c in CONTAGENS]
     invalidas += [f"{c} + {c}_desconhecidos > notificacoes" for c in CONTAGENS[1:4]]
+    invalidas += ["confirmados_com_evolucao_conhecida > casos_confirmados",
+                  "obitos_dengue > confirmados_com_evolucao_conhecida"]
     if quadro.filter(F.expr(" OR ".join(invalidas))).head(1):
         raise ValueError("Contagens ausentes, negativas ou incompatíveis com as notificações")
 

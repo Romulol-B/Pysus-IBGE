@@ -10,7 +10,7 @@
 # MAGIC grade oficial e datas inválidas ficam auditáveis. A contagem anual usa
 # MAGIC o ano do arquivo; a série mensal preserva o ano civil da notificação,
 # MAGIC inclusive datas de anos adjacentes e mês desconhecido.
-# MAGIC Casos graves harmonizam as classificações de cada época e exigem critério
+# MAGIC Casos graves usam as classificações próprias de cada época e exigem critério
 # MAGIC laboratorial ou clínico-epidemiológico. Óbitos exigem dengue confirmada e
 # MAGIC evolução `2` (óbito pelo agravo); não representam pessoas deduplicadas.
 # MAGIC Flags indeterminadas são contadas separadamente em `*_desconhecidos`;
@@ -43,7 +43,7 @@ def codigo(nome):
 # COMMAND ----------
 
 quadros = []
-for ano in ANOS:
+for ano in ANOS_FONTE:
     origem = f"{BRONZE}.sinan_sp_{ano}"
     if not spark.catalog.tableExists(origem):
         raise ValueError(f"Execute primeiro a Bronze: {origem}")
@@ -58,8 +58,8 @@ for ano in ANOS:
     criterio = codigo("CRITERIO")
     evolucao = codigo("EVOLUCAO")
     confirmacoes = ["1", "2"]
-    classes_dengue = ["1", "2", "3", "4"] if ano == 2010 else ["10", "11", "12"]
-    classes_graves = ["2", "3", "4"] if ano == 2010 else ["11", "12"]
+    classes_dengue = ["1", "2", "3", "4"] if ano < 2014 else ["10", "11", "12"]
+    classes_graves = ["2", "3", "4"] if ano < 2014 else ["11", "12"]
     quadro = bruto.select(
         F.lit(ano).alias("ano"), municipio.alias("codigo_original"),
         F.col("DT_NOTIFIC").cast("string").alias("data_original"),
@@ -74,13 +74,20 @@ for ano in ANOS:
         (classificacao.isin(classes_dengue) & criterio.isin(confirmacoes)).alias("caso_confirmado"),
         (classificacao.isin(classes_graves) & criterio.isin(confirmacoes)).alias("caso_grave"),
         (classificacao.isin(classes_dengue) & criterio.isin(confirmacoes)
-         & (evolucao == "2")).alias("obito_dengue"),
+         & F.when(evolucao.isin("1", "2", "3"), evolucao == "2")).alias("obito_dengue"),
+        evolucao.isin("1", "2", "3").alias("evolucao_conhecida"),
     )
+    if ano not in ANOS:
+        quadro = quadro.filter(F.year("data_notificacao").isin(*ANOS))
     quadros.append(quadro)
 
-registros = quadros[0].unionByName(quadros[1])
+registros = quadros[0]
+for quadro in quadros[1:]:
+    registros = registros.unionByName(quadro)
+registros = registros.withColumn("ano_grade", F.when(F.col("ano").isin(*ANOS), F.col("ano"))
+                                 .otherwise(F.year("data_notificacao")))
 com_grade = registros.join(
-    grade.withColumn("codigo_valido", F.lit(True)), ["ano", "codigo_municipio"], "left"
+    grade.withColumnRenamed("ano", "ano_grade").withColumn("codigo_valido", F.lit(True)), ["ano_grade", "codigo_municipio"], "left"
 )
 auditoria = (
     com_grade.withColumn(
@@ -95,29 +102,31 @@ auditoria = (
 )
 validos = com_grade.filter(F.col("codigo_valido").isNotNull())
 flags = {"casos_confirmados": "caso_confirmado", "casos_graves": "caso_grave", "obitos_dengue": "obito_dengue"}
-metricas = [F.count("*").alias("notificacoes")]
+metricas = [F.count("*").alias("notificacoes"),
+            F.count(F.when(F.col("caso_confirmado") & F.col("evolucao_conhecida"), 1))
+             .alias("confirmados_com_evolucao_conhecida")]
 for nome, flag in flags.items():
     metricas.extend((F.count(F.when(F.col(flag), 1)).alias(nome),
                      F.count(F.when(F.col(flag).isNull(), 1)).alias(f"{nome}_desconhecidos")))
 auditoria_desfechos = validos.groupBy(
     "ano", "classificacao_original", "criterio_original", "evolucao_original"
 ).agg(*metricas)
-municipal = validos.groupBy("ano", "codigo_municipio").agg(*metricas)
+municipal = validos.filter(F.col("ano").isin(*ANOS)).groupBy("ano", "codigo_municipio").agg(*metricas)
 mensal = (
     validos.withColumn("ano_calendario_notificacao", F.year("data_notificacao"))
     .withColumn("mes", F.month("data_notificacao"))
     .groupBy("ano", "ano_calendario_notificacao", "mes").agg(*metricas)
 )
 exigir_anos(municipal, "SINAN municipal")
-mesmo_ano = mensal.filter(F.col("ano_calendario_notificacao") == F.col("ano"))
-if {linha["ano"]: linha["meses"] for linha in mesmo_ano.groupBy("ano").agg(
+meses_civis = mensal_por_calendario(mensal)
+if {linha["ano"]: linha["meses"] for linha in meses_civis.groupBy("ano").agg(
     F.countDistinct("mes").alias("meses")
 ).collect()} != {2010: 12, 2022: 12}:
     raise ValueError("SINAN: esperados 12 meses com notificações em cada ano")
 for metrica in CONTAGENS:
     anuais = {linha["ano"]: linha["total"] for linha in municipal.groupBy("ano").agg(
         F.sum(metrica).alias("total")).collect()}
-    mensais = {linha["ano"]: linha["total"] for linha in mensal.groupBy("ano").agg(
+    mensais = {linha["ano"]: linha["total"] for linha in mensal.filter(F.col("ano").isin(*ANOS)).groupBy("ano").agg(
         F.sum(metrica).alias("total")).collect()}
     if anuais != mensais:
         raise ValueError(f"SINAN: {metrica} não reconcilia entre ano-fonte e mês: {anuais} != {mensais}")
@@ -126,8 +135,9 @@ if municipal.filter((F.col("casos_graves") > F.col("casos_confirmados"))
     raise ValueError("SINAN: grave ou óbito excede casos confirmados")
 
 display(com_grade.groupBy("ano").agg(
-    F.count("*").alias("bronze"),
-    F.sum(F.col("codigo_valido").isNotNull().cast("long")).alias("municipios_validos"),
+    F.count("*").alias("notificacoes_no_recorte"),
+    F.count("codigo_valido").alias("notificacoes_com_municipio_valido"),
+    F.countDistinct(F.when(F.col("codigo_valido"), F.col("codigo_municipio"))).alias("municipios_validos"),
 ))
 display(auditoria.orderBy("ano", "motivo", "codigo_original"))
 display(auditoria_desfechos.orderBy(

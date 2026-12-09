@@ -9,7 +9,11 @@ import zipfile
 from datetime import date
 from pathlib import Path
 
-SOURCE_DIR = Path(__file__).resolve().parents[1] / "data/raw/sinan"
+if __package__:
+    from .analysis_pipeline import SINAN_DIR as SOURCE_DIR
+else:
+    from analysis_pipeline import SINAN_DIR as SOURCE_DIR
+
 OFFICIAL_CSV_YEARS = {2007, 2008, 2009, 2012}
 
 
