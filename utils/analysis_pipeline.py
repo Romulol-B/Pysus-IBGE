@@ -295,6 +295,9 @@ def scan_sinan(source_dir: Path = SINAN_DIR, years: Iterable[int] | None = None)
         residence_code_raw = _raw_column(schema, "ID_MN_RESI")
         class_raw = _raw_column(schema, class_source)
         race_raw = _raw_column(schema, "CS_RACA")
+        exames = [_raw_column(schema, c).fill_null("") for c in ("RESUL_SORO", "RESUL_NS1", "RESUL_PCR_", "RESUL_VI_N")]
+        negativo = (pl.any_horizontal(e == "2" for e in exames) & ~pl.any_horizontal(e == "1" for e in exames)
+                    & _raw_column(schema, "ID_AGRAVO").is_in(["A90", "A91"]).fill_null(False))
         evolution_raw = _raw_column(schema, evolution_source)
         reported_year = _raw_column(schema, "NU_ANO").cast(pl.Int32, strict=False)
 
@@ -326,6 +329,9 @@ def scan_sinan(source_dir: Path = SINAN_DIR, years: Iterable[int] | None = None)
                 pl.lit(class_source).alias("fonte_classificacao"),
                 class_raw.alias("classificacao_original"),
                 _classification_status(class_raw, class_source).alias("status_classificacao"),
+                negativo.alias("exame_negativo"),
+                _raw_column(schema, "ID_UNIDADE").alias("unidade_notificadora"),
+                _raw_column(schema, "DENGUE").alias("antecedente_dengue_original"),
                 race_raw.alias("raca_original"),
                 _race_status(race_raw).alias("raca"),
                 _raw_column(schema, "CS_SEXO").alias("sexo"),

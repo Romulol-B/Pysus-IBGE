@@ -28,7 +28,7 @@ fig.show()
     if state is None:
         spatial.append(("code", SINAN_STATE_CHART))
     spatial.extend(SINAN_MAP_CHARTS)
-    return content[:5] + charts + [content[6]] + categories + [content[8], ("code", annual)] + spatial + [content[10]]
+    return content[:5] + charts + [content[6]] + categories + [content[8], ("code", annual)] + spatial + VIGILANCIA_SINAN + (NEGATIVOS_SP if state == "35" else []) + [content[10]]
 
 
 def integration_visualizations(content):
@@ -44,7 +44,7 @@ def inmet_visualizations(content):
 
 def climate_visualizations(content):
     # Mantém as correlações dentro de UF e o denominador residente corrigido.
-    return content[:2] + CLIMATE_CHARTS[:3] + content[3:7] + CLIMATE_CHARTS[3:] + content[7:]
+    return content[:2] + CLIMATE_CHARTS[:3] + content[3:7] + CLIMATE_CHARTS[3:] + content[7:] + CHUVA_ANTECEDENTE
 
 
 SINAN_MAP_DATA = '''
@@ -677,4 +677,64 @@ for a in axs:
 plt.tight_layout()
 plt.show()
 '''),
+]
+
+VIGILANCIA_SINAN = [
+    ("markdown", """## Cobertura da vigilância e antecedente de dengue
+
+Nos anos censitários, a tabela separa a taxa por população residente da carga por unidade que efetivamente notificou. Cada unidade é contada uma vez por UF de residência atendida e ano-fonte. A cobertura dos identificadores acompanha a razão. Para 2000–2006, a segunda tabela estratifica a classificação final pelo antecedente informado na ficha antiga."""),
+    ("code", """from utils.aggregate_sources import UF_CODES
+unidade = pl.col("unidade_notificadora")
+unidade_valida = unidade.str.contains(r"^[0-9]{7}$") & (unidade != "0000000")
+pop_uf = (panel.filter(pl.col("ano").is_in([2010, 2022]))
+          .group_by("ano", pl.col("codigo_municipio").str.slice(0, 2).alias("UF_codigo"))
+          .agg(pl.col("populacao").sum()))
+vigilancia = (raw.filter(pl.col("ano_arquivo").is_in([2010, 2022]))
+              .group_by(pl.col("ano_arquivo").alias("ano"), pl.col("codigo_municipio").str.slice(0, 2).alias("UF_codigo"))
+              .agg(pl.len().alias("notificacoes"), unidade_valida.sum().alias("com_unidade"),
+                   unidade.filter(unidade_valida).n_unique().alias("unidades_notificantes")).collect()
+              .join(pop_uf, on=["ano", "UF_codigo"], validate="1:1")
+              .with_columns(pl.col("UF_codigo").replace_strict(UF_CODES).alias("UF"),
+                            (100 * pl.col("com_unidade") / pl.col("notificacoes")).alias("cobertura_id_pct"),
+                            (100000.0 * pl.col("notificacoes") / pl.col("populacao")).alias("notificacoes_100k"),
+                            pl.when(pl.col("unidades_notificantes") > 0)
+                            .then(pl.col("com_unidade") / pl.col("unidades_notificantes")).alias("notificacoes_por_unidade"))
+              .sort("ano", "UF"))
+display(vigilancia)
+historico = (raw.filter(pl.col("ano_arquivo") <= 2006)
+             .with_columns(pl.col("antecedente_dengue_original").fill_null("").replace_strict(
+                 {"1": "Sim", "2": "Não", "9": "Ignorado", "": "Não preenchido"}, default="Outro código").alias("antecedente"))
+             .group_by("ano_arquivo", "antecedente").agg(pl.len().alias("notificacoes"),
+                 pl.col("caso_confirmado").sum().alias("confirmados"),
+                 ((pl.col("evolucao") == "obito_pelo_agravo") & pl.col("caso_confirmado")).sum().alias("obitos_confirmados"))
+             .sort("ano_arquivo", "antecedente").collect())
+display(historico)"""),
+]
+
+NEGATIVOS_SP = [
+    ("markdown", """## Fichas com exame negativo em São Paulo
+
+Anos civis de 2010 e 2022. A coorte exige pelo menos um resultado negativo de IgM, NS1, PCR ou isolamento viral para dengue e nenhum positivo nesses quatro exames. Cada percentual usa o total de fichas negativas daquele ano."""),
+    ("code", """negativos = (raw.with_columns(pl.col("data_notificacao").dt.year().alias("ano_civil"))
+             .filter(pl.col("exame_negativo") & pl.col("ano_civil").is_in([2010, 2022])
+                     & ((pl.col("ano_arquivo") - pl.col("ano_civil")).abs() <= 1))
+             .with_columns(pl.col("sexo").fill_null("").replace_strict(
+                 {"M": "Masculino", "F": "Feminino", "I": "Ignorado", "": "Não preenchido"},
+                 default="Outro código").alias("sexo"))
+             .group_by("ano_civil", "raca", "sexo").len(name="fichas")
+             .with_columns(pl.col("fichas").sum().over("ano_civil").alias("total_negativos"))
+             .with_columns((100 * pl.col("fichas") / pl.col("total_negativos")).alias("pct_dos_negativos"))
+             .sort("ano_civil", "raca", "sexo").collect())
+display(negativos)
+for campo in ["raca", "sexo"]:
+    display(negativos.group_by("ano_civil", campo).agg(pl.col("fichas").sum(), pl.col("pct_dos_negativos").sum())
+            .sort("ano_civil", campo))"""),
+]
+
+CHUVA_ANTECEDENTE = [
+    ("markdown", """## Chuva acumulada e defasagem por UF
+
+A soma usa 7 ou 28 dias consecutivos de chuva medida no painel fixo de estações. Cada janela termina 1 ou 28 dias antes da notificação. As quatro correlações de uma UF usam exatamente as mesmas datas. A coluna de cobertura permite avaliar o peso dos dias sem medição."""),
+    ("code", """from utils.climate_integration import chuva_antecedente_por_uf
+display(chuva_antecedente_por_uf(df))"""),
 ]

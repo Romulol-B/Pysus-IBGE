@@ -1,11 +1,22 @@
 {
   "name": "pysus_ibge_agregacao_sp",
-  "description": "Atualiza Bronze e Silver de SIDRA, SINAN e INMET e executa a agregação de SP. Requer catálogo, schemas, volumes e arquivos Landing previamente configurados. Usa os notebooks existentes no Workspace e seus ambientes serverless.",
+  "description": "Atualiza dengue, saneamento, clima e infraestrutura de SP e executa o relatório agregado e os modelos de risco.",
   "max_concurrent_runs": 1,
   "queue": {
     "enabled": true
   },
   "tasks": [
+    {
+      "task_key": "infraestrutura",
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/romin.nf@gmail.com/Pysus-IBGE/notebooks/databricks/02_silver_infraestrutura_sp",
+        "source": "WORKSPACE",
+        "base_parameters": {
+          "execucao_id": "{{job.run_id}}",
+          "versao_codigo": "{{job.parameters.versao_codigo}}"
+        }
+      }
+    },
     {
       "task_key": "bronze_sidra",
       "notebook_task": {
@@ -147,6 +158,31 @@
         },
         {
           "task_key": "dengue_clima"
+        },
+        {
+          "task_key": "infraestrutura"
+        }
+      ]
+    },
+    {
+      "task_key": "risco",
+      "notebook_task": {
+        "notebook_path": "/Workspace/Users/romin.nf@gmail.com/Pysus-IBGE/notebooks/databricks/03_gold_modelos_risco_sp",
+        "source": "WORKSPACE",
+        "base_parameters": {
+          "execucao_id": "{{job.run_id}}",
+          "versao_codigo": "{{job.parameters.versao_codigo}}"
+        }
+      },
+      "depends_on": [
+        {
+          "task_key": "infraestrutura"
+        },
+        {
+          "task_key": "dengue_sidra"
+        },
+        {
+          "task_key": "silver_sinan"
         }
       ]
     }

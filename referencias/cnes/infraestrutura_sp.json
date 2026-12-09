@@ -1,0 +1,47 @@
+{
+  "fontes": {
+    "REGIC2018_Arranjos_Populacionais_v2.ods": {
+      "url": "https://geoftp.ibge.gov.br/organizacao_do_territorio/divisao_regional/regioes_de_influencia_das_cidades/Regioes_de_influencia_das_cidades_2018_Resultados_definitivos/base_tabular/REGIC2018_Arranjos_Populacionais_v2.ods",
+      "sha256": "3d8b61e22ffce968dacfcb8ec0372d8cdc6a7db735e6dea2098d054023ad7f1f"
+    },
+    "STSP1001.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/ST/STSP1001.dbc",
+      "sha256": "98fc81a7825b8634fe3918574822014272a6bded8de1df5cbcb10c5f2ac038b3"
+    },
+    "LTSP1001.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/LT/LTSP1001.dbc",
+      "sha256": "bbe9bb1d7cb3227bfb43bd033b1a5641e91501f473fc484660a9b1be29d00d70"
+    },
+    "EQSP1001.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/EQ/EQSP1001.dbc",
+      "sha256": "20c689fee9e8616ac351ed44fc39cc5d42cd0bf1e91df2e7122681826c067525"
+    },
+    "SRSP1001.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/SR/SRSP1001.dbc",
+      "sha256": "76748969b5dbb7040a7c09d6decedfa6e40787f9d9533a0ce1dce459ef5fa8c6"
+    },
+    "STSP2201.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/ST/STSP2201.dbc",
+      "sha256": "0b46bdc71231b6de4811e4e9d1691e264ff679d097926840c8e3b1f7dc34f70a"
+    },
+    "LTSP2201.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/LT/LTSP2201.dbc",
+      "sha256": "7a3c2cde847257c17eea9148f213219d829f3e119274e17161d70b6a73dcc9d6"
+    },
+    "EQSP2201.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/EQ/EQSP2201.dbc",
+      "sha256": "6915e7bb228e6865b623747aa34c9f0e936bca6c79cec980a2b82ab2c1238a29"
+    },
+    "SRSP2201.dbc": {
+      "url": "ftp://ftp.datasus.gov.br/dissemin/publicos/CNES/200508_/Dados/SR/SRSP2201.dbc",
+      "sha256": "dacec2af07eb390cb7a3d05b4f83d991edaee201c3a0873f234e75a67fc4dbab"
+    }
+  },
+  "sha256": "fe66e6094cc075f13ea6f52d04bc69958320bfa5bc9dade997b07e8bea568c7c",
+  "linhas": 1290,
+  "competencias": [
+    201001,
+    202201
+  ],
+  "referencia_territorial": "REGIC 2018"
+}

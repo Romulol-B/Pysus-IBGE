@@ -11,7 +11,15 @@
 
 # COMMAND ----------
 
+# MAGIC %pip install scipy==1.18.1 scikit-learn==1.9.1 -q
+
+# COMMAND ----------
+
 # MAGIC %run ./setup_pipeline
+
+# COMMAND ----------
+
+# MAGIC %run ./indicadores_sp
 
 # COMMAND ----------
 
@@ -44,14 +52,13 @@ def correlacoes(quadro, variaveis, analise, defasagem=0):
         for variavel in variaveis:
             for desfecho in DESFECHOS:
                 pares = grupo[[variavel, desfecho]].dropna()
-                n = len(pares)
-                suficiente = n >= 10 and pares[variavel].nunique() > 1 and pares[desfecho].nunique() > 1
-                for metodo in ("pearson", "spearman"):
+                medidas = medidas_pareadas(pares[variavel], pares[desfecho])
+                for metodo in ("pearson", "spearman", "covariancia", "informacao_mutua_nats", "ks_d"):
                     resultados.append({
                         "analise": analise, "ano": int(ano), "variavel": variavel,
                         "desfecho": desfecho, "defasagem_meses": defasagem,
-                        "metodo": metodo, "n": n,
-                        "coeficiente": pares[variavel].corr(pares[desfecho], method=metodo) if suficiente else None,
+                        "metodo": metodo, "n": medidas["n"], "coeficiente": medidas[metodo],
+                        "ks_n_baixo": medidas["ks_n_baixo"], "ks_n_alto": medidas["ks_n_alto"],
                     })
     return resultados
 

@@ -42,6 +42,28 @@ def codigo(nome):
 
 # COMMAND ----------
 
+EXAMES = ("RESUL_SORO", "RESUL_NS1", "RESUL_PCR_", "RESUL_VI_N")
+
+def data_sinan(nome):
+    return F.coalesce(*[F.to_date(F.try_to_timestamp(codigo(nome), F.lit(formato)))
+                        for formato in ("yyyy-MM-dd", "yyyyMMdd")])
+
+def categoria(nome, rotulos, ignorados):
+    valor = codigo(nome)
+    mapa = F.create_map(*[F.lit(item) for par in rotulos.items() for item in par])
+    return (F.when(valor.isNull(), "Não preenchido").when(valor.isin(*ignorados), "Ignorado")
+            .otherwise(F.coalesce(mapa[valor], F.lit("Código fora do domínio"))))
+
+def resultado_laboratorial():
+    exames = F.array(*[F.coalesce(codigo(c), F.lit("")) for c in EXAMES])
+    positivo, negativo = F.array_contains(exames, "1"), F.array_contains(exames, "2")
+    return (F.when(~F.coalesce(codigo("ID_AGRAVO").isin("A90", "A91"), F.lit(False)), "Agravo não identificado como dengue")
+            .when(positivo & negativo, "Discordante")
+            .when(positivo, "Positivo").when(negativo, "Negativo")
+            .when(F.array_contains(exames, "3"), "Inconclusivo")
+            .when(F.size(F.array_except(exames, F.array(F.lit(""), F.lit("4")))) > 0, "Código fora do domínio")
+            .when(F.array_contains(exames, "4"), "Não realizado").otherwise("Não preenchido"))
+
 quadros = []
 for ano in ANOS_FONTE:
     origem = f"{BRONZE}.sinan_sp_{ano}"
@@ -50,7 +72,8 @@ for ano in ANOS_FONTE:
     bruto = ler_tabela(origem)
     if not bruto.head(1):
         raise ValueError(f"{origem}: fonte vazia; não inferir ausência de notificações")
-    obrigatorias = {"ID_MN_RESI", "DT_NOTIFIC", "CLASSI_FIN", "CRITERIO", "EVOLUCAO"}
+    obrigatorias = {"ID_MN_RESI", "DT_NOTIFIC", "CLASSI_FIN", "CRITERIO", "EVOLUCAO", "ID_AGRAVO", "CS_RACA", "CS_SEXO",
+                    "DT_OBITO", "DT_SIN_PRI", *EXAMES}
     if obrigatorias - set(bruto.columns):
         raise ValueError(f"{origem}: campos SINAN ausentes: {sorted(obrigatorias - set(bruto.columns))}")
     municipio = codigo("ID_MN_RESI")
@@ -67,10 +90,12 @@ for ano in ANOS_FONTE:
         criterio.alias("criterio_original"), evolucao.alias("evolucao_original"),
         F.when(municipio.rlike(r"^\d{7}$"), F.substring(municipio, 1, 6))
         .when(municipio.rlike(r"^\d{6}$"), municipio).alias("codigo_municipio"),
-        F.coalesce(
-            F.to_date(F.expr("try_to_timestamp(trim(cast(`DT_NOTIFIC` as string)), 'yyyy-MM-dd')")),
-            F.to_date(F.expr("try_to_timestamp(trim(cast(`DT_NOTIFIC` as string)), 'yyyyMMdd')")),
-        ).alias("data_notificacao"),
+        data_sinan("DT_NOTIFIC").alias("data_notificacao"),
+        F.datediff(data_sinan("DT_OBITO"), data_sinan("DT_SIN_PRI")).alias("dias_sintomas_obito"),
+        resultado_laboratorial().alias("resultado_lab"),
+        categoria("CS_RACA", {"1": "Branca", "2": "Preta", "3": "Amarela", "4": "Parda", "5": "Indígena"},
+                  ["9"]).alias("raca_cor"),
+        categoria("CS_SEXO", {"M": "Masculino", "F": "Feminino"}, ["I"]).alias("sexo"),
         (classificacao.isin(classes_dengue) & criterio.isin(confirmacoes)).alias("caso_confirmado"),
         (classificacao.isin(classes_graves) & criterio.isin(confirmacoes)).alias("caso_grave"),
         (classificacao.isin(classes_dengue) & criterio.isin(confirmacoes)
@@ -146,8 +171,58 @@ display(auditoria_desfechos.orderBy(
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## Estratificação dos residentes de SP com exame negativo
+# MAGIC A unidade é uma ficha. IgM, NS1, RT-PCR e isolamento viral usam 1 para positivo e 2 para negativo.
+# MAGIC A coorte negativa exige ao menos um resultado negativo e nenhum positivo. Resultados discordantes,
+# MAGIC inconclusivos, ausentes e exames não realizados ficam identificados na auditoria. Os percentuais
+# MAGIC abaixo têm como denominador todas as notificações vinculadas com exame negativo do mesmo ano civil.
+
+# COMMAND ----------
+
+civis = (validos.withColumn("ano_civil", F.year("data_notificacao")).withColumn("mes", F.month("data_notificacao"))
+         .filter(F.col("ano_civil").isin(*ANOS)))
+auditoria_lab = civis.groupBy(F.col("ano_civil").alias("ano"), "resultado_lab").count()
+perfil = (civis.filter(F.col("resultado_lab") == "Negativo")
+          .groupBy(F.col("ano_civil").alias("ano"), "raca_cor", "sexo").count())
+total_negativos = auditoria_lab.filter(F.col("resultado_lab") == "Negativo").select("ano", F.col("count").alias("negativos"))
+perfil = (perfil.join(total_negativos, "ano").withColumn("percentual", 100 * F.col("count") / F.col("negativos")))
+display(auditoria_lab.orderBy("ano", "resultado_lab"))
+display(perfil.orderBy("ano", "raca_cor", "sexo"))
+for campo in ("raca_cor", "sexo"):
+    categoria_preenchimento = F.when(F.col(campo).isin("Ignorado", "Não preenchido", "Código fora do domínio"),
+                                     F.col(campo)).otherwise(F.lit("Preenchido"))
+    display(perfil.groupBy("ano", categoria_preenchimento.alias("preenchimento")).agg(
+        F.sum("count").alias("registros"), F.sum("percentual").alias("percentual")
+    ).withColumn("campo", F.lit(campo)).orderBy("ano", "preenchimento"))
+
+laboratorio = (civis.groupBy(F.col("ano_civil").alias("ano"), "mes", "codigo_municipio")
+               .agg(F.count("*").alias("notificacoes"),
+                    F.count_if(F.col("resultado_lab") == "Positivo").alias("positivos"),
+                    F.count_if(F.col("resultado_lab") == "Negativo").alias("negativos")))
+grade_mensal = grade.withColumn("mes", F.explode(F.sequence(F.lit(1), F.lit(12))))
+laboratorio = grade_mensal.join(laboratorio, ["ano", "codigo_municipio", "mes"], "left").fillna(
+    0, subset=["notificacoes", "positivos", "negativos"])
+totais_lab = laboratorio.groupBy("ano", "mes").agg(F.sum("notificacoes").alias("total_lab"))
+if (laboratorio.filter(F.col("positivos") + F.col("negativos") > F.col("notificacoes")).head(1)
+        or totais_lab.join(meses_civis, ["ano", "mes"], "full")
+        .filter(~F.col("total_lab").eqNullSafe(F.col("notificacoes"))).head(1)):
+    raise ValueError("A grade municipal laboratorial deve reconciliar com as notificações civis")
+obitos = validos.filter(F.col("ano").isin(*ANOS) & F.col("obito_dengue"))
+intervalos = obitos.groupBy("ano").agg(
+    F.count("*").alias("obitos"), F.count_if(F.col("dias_sintomas_obito") < 0).alias("datas_invertidas"),
+    F.count_if(F.col("dias_sintomas_obito").isNull()).alias("datas_ausentes"),
+    F.count_if(F.col("dias_sintomas_obito") >= 0).alias("intervalos_validos"),
+    F.percentile_approx(F.when(F.col("dias_sintomas_obito") >= 0, F.col("dias_sintomas_obito")),
+                        [0.25, 0.5, 0.75]).alias("dias_sintomas_obito_quartis"))
+display(intervalos.orderBy("ano"))
+
 saidas = {
     "sinan_municipio_ano_sp": municipal,
+    "sinan_laboratorio_mes_sp": laboratorio,
+    "sinan_auditoria_laboratorio_sp": auditoria_lab,
+    "sinan_negativos_perfil_sp": perfil,
+    "sinan_intervalos_obito_sp": intervalos,
     "sinan_sp_mes": mensal,
     "sinan_auditoria_sp": auditoria,
     "sinan_desfechos_auditoria_sp": auditoria_desfechos,

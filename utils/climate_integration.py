@@ -115,6 +115,32 @@ def within_uf_correlations(frame: pl.DataFrame, lag_days: int = 28) -> pl.DataFr
     return pl.concat(results).sort("UF", "metodo")
 
 
+def chuva_antecedente_por_uf(frame: pl.DataFrame) -> pl.DataFrame:
+    """Correlaciona chuva acumulada antes da notificação em uma amostra comum por UF."""
+    # Valida o calendário integralmente, antes de criar janelas e defasagens.
+    dias_comuns(frame)
+    colunas = {(janela, atraso): f"chuva_{janela}d_lag{atraso}"
+               for janela in (7, 28) for atraso in (1, 28)}
+    medidas = frame.sort("UF", "DATA").with_columns(
+        pl.col("fixo_precip_media_mm").rolling_sum(janela, min_samples=janela)
+        .shift(atraso).over("UF").alias(nome) for (janela, atraso), nome in colunas.items()
+    )
+    comuns = medidas.drop_nulls([*colunas.values(), "notificacoes_dengue"])
+    cobertura = frame.group_by("UF").len(name="dias_calendario")
+    resultados = []
+    for (janela, atraso), nome in colunas.items():
+        estimativas = comuns.group_by("UF").agg(
+            pl.len().alias("dias_comuns"),
+            pl.when((pl.len() >= 30) & (pl.col(nome).std() > 0) & (pl.col("notificacoes_dengue").std() > 0))
+            .then(pl.corr(nome, "notificacoes_dengue", method="spearman")).alias("rho_spearman"),
+        )
+        resultados.append(cobertura.join(estimativas, on="UF", how="left").with_columns(
+            pl.col("dias_comuns").fill_null(0), pl.lit(janela).alias("janela_dias"),
+            pl.lit(atraso).alias("antecedencia_dias")))
+    return pl.concat(resultados).sort("UF", "janela_dias", "antecedencia_dias").with_columns(
+        (100 * pl.col("dias_comuns") / pl.col("dias_calendario")).alias("cobertura_pct"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("weather", type=Path)
